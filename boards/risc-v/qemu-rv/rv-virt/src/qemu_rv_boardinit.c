@@ -34,6 +34,7 @@
 
 #include <nuttx/arch.h>
 #include <nuttx/board.h>
+#include <nuttx/kmalloc.h>
 #include <nuttx/drivers/ramdisk.h>
 #include <nuttx/virtio/virtio-mmio.h>
 
@@ -82,9 +83,26 @@ static void qemu_virtio_register_mmio_devices(void)
   int irq = QEMU_VIRTIO_MMIO_IRQ;
   int i;
 
+#ifdef CONFIG_DRIVERS_VIRTIO_MMIO_POOL
+  /* TEST ONLY: restrict every device to one pool taken from the heap. QEMU
+   * can access all the memory, so this exercises the pool, not isolation.
+   */
+
+  FAR struct virtio_mmio_pool_s *pool;
+  size_t poolsize = 2 * 1024 * 1024;
+
+  pool = virtio_mmio_pool_create(kmm_memalign(4096, poolsize), poolsize);
+  DEBUGASSERT(pool != NULL);
+#endif
+
   for (i = 0; i < QEMU_VIRTIO_MMIO_NUM; i++)
     {
+#ifdef CONFIG_DRIVERS_VIRTIO_MMIO_POOL
+      virtio_register_mmio_device_pool((void *)(virtio + size * i), irq + i,
+                                       pool);
+#else
       virtio_register_mmio_device((void *)(virtio + size * i), irq + i);
+#endif
     }
 }
 #endif

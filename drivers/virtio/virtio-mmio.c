@@ -32,8 +32,10 @@
 #include <sys/param.h>
 
 #include <assert.h>
+#include <inttypes.h>
 #include <stdbool.h>
 #include <string.h>
+#include <syslog.h>
 
 #include <nuttx/arch.h>
 #include <nuttx/kmalloc.h>
@@ -220,6 +222,12 @@ struct virtio_mmio_device_s
   FAR struct virtio_mmio_pool_s *pool; /* Memory the device can access, NULL
                                         * if it can access all of it
                                         */
+
+  /* TEST ONLY: descriptors given to the device, in and out of the pool */
+
+  uint16_t               chk_seen[8];
+  unsigned long          chk_in;
+  unsigned long          chk_out;
 #endif
 };
 
@@ -836,10 +844,74 @@ static void virtio_mmio_reset_device(FAR struct virtio_device *vdev)
  * Name: virtio_mmio_notify
  ****************************************************************************/
 
+#ifdef CONFIG_DRIVERS_VIRTIO_MMIO_POOL
+
+/* TEST ONLY: check that every buffer made available to a device with a pool
+ * since the last notification is inside the pool, and report the counts.
+ */
+
+static void virtio_mmio_pool_check(FAR struct virtio_mmio_device_s *vmdev,
+                                   FAR struct virtqueue *vq)
+{
+  FAR struct virtio_mmio_pool_s *pool = vmdev->pool;
+  FAR struct vring *vr = &vq->vq_ring;
+  uint16_t q = vq->vq_queue_index;
+  unsigned long total;
+  uint64_t addr;
+  uint16_t d;
+  bool in;
+
+  if (pool == NULL || q >= 8)
+    {
+      return;
+    }
+
+  while (vmdev->chk_seen[q] != vr->avail->idx)
+    {
+      d = vr->avail->ring[vmdev->chk_seen[q]++ & (vr->num - 1)];
+      for (; ; )
+        {
+          addr = vr->desc[d].addr;
+          in   = addr >= pool->base &&
+                 addr + vr->desc[d].len <=
+                 pool->base + pool->nblocks * POOL_BLOCKSIZE;
+          if (in)
+            {
+              vmdev->chk_in++;
+            }
+          else
+            {
+              vmdev->chk_out++;
+            }
+
+          total = vmdev->chk_in + vmdev->chk_out;
+          if ((!in && vmdev->chk_out == 1) || total == 1 || total == 10 ||
+              total == 100 || total == 1000 || total == 10000)
+            {
+              syslog(LOG_INFO, "POOLCHECK device id %" PRIu32 ": %lu "
+                     "descriptors in the pool, %lu outside\n",
+                     vmdev->vdev.id.device, vmdev->chk_in, vmdev->chk_out);
+            }
+
+          if ((vr->desc[d].flags & VRING_DESC_F_NEXT) == 0)
+            {
+              break;
+            }
+
+          d = vr->desc[d].next;
+        }
+    }
+}
+#endif
+
 static void virtio_mmio_notify(FAR struct virtqueue *vq)
 {
   FAR struct virtio_mmio_device_s *vmdev =
     (FAR struct virtio_mmio_device_s *)vq->vq_dev;
+
+#ifdef CONFIG_DRIVERS_VIRTIO_MMIO_POOL
+  virtio_mmio_pool_check(vmdev, vq);
+#endif
 
   /* VIRTIO_F_NOTIFICATION_DATA is not supported for now */
 
